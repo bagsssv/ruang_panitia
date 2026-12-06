@@ -1,3 +1,4 @@
+SET FOREIGN_KEY_CHECKS=0;
 -- --------------------------------------------------------
 -- Host:                         127.0.0.1
 -- Server version:               8.0.30 - MySQL Community Server - GPL
