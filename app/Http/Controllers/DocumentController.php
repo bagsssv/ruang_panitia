@@ -73,21 +73,37 @@ class DocumentController extends Controller
     }
 
     // Simpan Transaksi Header-Detail (documents + document_items + document_approvals)
+  // Simpan Surat Peminjaman ATAU Proposal Kegiatan (Header - Detail)
     public function store(Request $request)
     {
-        $request->validate([
+        $rules = [
             'type' => 'required|in:surat_peminjaman,proposal',
             'title' => 'required|string|max:200',
-            'target_recipient' => 'required|string|max:150',
             'event_date' => 'required|date',
+            'event_time' => 'required|string|max:100',
+            'event_location' => 'required|string|max:150',
             'approvers' => 'required|array|min:1',
             'item_name' => 'required|array|min:1',
             'item_name.*' => 'required|string|max:150',
             'qty.*' => 'required|integer|min:1',
-            'unit_price.*' => 'nullable|numeric|min:0',
-        ], [
-            'approvers.required' => 'Pilih minimal 1 pejabat tujuan tanda tangan/ACC.',
-            'item_name.*.required' => 'Nama barang/item RAB tidak boleh kosong.',
+        ];
+
+        if ($request->type === 'surat_peminjaman') {
+            $rules['target_recipient'] = 'required|string|max:150';
+            $rules['letter_body'] = 'required|string';
+        } else {
+            $rules['academic_year'] = 'required|string|max:50';
+            $rules['event_theme'] = 'required|string|max:255';
+            $rules['background'] = 'required|string';
+            $rules['basis_and_goals'] = 'required|string';
+            $rules['participants_concept'] = 'required|string';
+            $rules['rundown'] = 'required|string';
+            $rules['unit_price.*'] = 'required|numeric|min:0';
+        }
+
+        $request->validate($rules, [
+            'approvers.required' => 'Pilih minimal 1 pejabat penandatangan (ACC).',
+            'item_name.*.required' => 'Nama barang atau uraian anggaran tidak boleh kosong.',
         ]);
 
         DB::beginTransaction();
@@ -96,25 +112,37 @@ class DocumentController extends Controller
             $count = DB::table('documents')->count() + 1;
             $docNumber = str_pad($count, 3, '0', STR_PAD_LEFT) . "/{$prefix}-OSIS/XII/2026";
 
-            // 1. Insert Header (documents)
             $docId = DB::table('documents')->insertGetId([
                 'user_id' => Auth::id(),
                 'doc_number' => $docNumber,
                 'type' => $request->type,
                 'title' => $request->title,
-                'target_recipient' => $request->target_recipient,
+                'academic_year' => $request->type === 'proposal' ? $request->academic_year : null,
+                'event_theme' => $request->type === 'proposal' ? $request->event_theme : null,
+                'target_recipient' => $request->type === 'surat_peminjaman'
+                    ? $request->target_recipient
+                    : 'Kepala SMK Negeri 4 Bojonegoro & Waka Kesiswaan',
                 'event_date' => $request->event_date,
+                'event_time' => $request->event_time,
+                'event_location' => $request->event_location,
+                'letter_body' => $request->type === 'surat_peminjaman' ? $request->letter_body : null,
+                'background' => $request->type === 'proposal' ? $request->background : null,
+                'basis_and_goals' => $request->type === 'proposal' ? $request->basis_and_goals : null,
+                'participants_concept' => $request->type === 'proposal' ? $request->participants_concept : null,
+                'rundown' => $request->type === 'proposal' ? $request->rundown : null,
                 'status' => 'menunggu',
                 'created_at' => now(),
                 'updated_at' => now(),
             ]);
 
-            // 2. Insert Detail Item Alat / RAB (document_items)
             foreach ($request->item_name as $index => $name) {
                 $qty = (int) ($request->qty[$index] ?? 1);
-                $price = (int) ($request->unit_price[$index] ?? 0);
+                $price = $request->type === 'proposal' ? (int) ($request->unit_price[$index] ?? 0) : 0;
+                $category = $request->type === 'proposal' ? ($request->item_category[$index] ?? 'Umum') : 'Sarpras';
+
                 DB::table('document_items')->insert([
                     'document_id' => $docId,
+                    'item_category' => $category,
                     'item_name' => $name,
                     'qty' => $qty,
                     'unit_price' => $price,
@@ -124,7 +152,6 @@ class DocumentController extends Controller
                 ]);
             }
 
-            // 3. Insert Urutan Persetujuan TTD (document_approvals) sesuai hierarki
             $hierarchy = ['sekretaris', 'bendahara', 'ketua', 'pembina'];
             $selectedApprovers = array_values(array_intersect($hierarchy, $request->approvers));
 
@@ -140,14 +167,14 @@ class DocumentController extends Controller
             }
 
             DB::commit();
-            return redirect()->route('documents.show', $docId)->with('success', 'Dokumen berhasil diajukan ke jalur persetujuan!');
+            return redirect()->route('documents.show', $docId)->with('success', 'Dokumen berhasil disimpan! Silakan cek detail atau cetak PDF.');
         } catch (\Exception $e) {
             DB::rollBack();
-            return back()->withErrors(['error' => 'Transaksi gagal disimpan: ' . $e->getMessage()])->withInput();
+            return back()->withErrors(['error' => 'Gagal menyimpan dokumen: ' . $e->getMessage()])->withInput();
         }
     }
 
-    // Detail Dokumen, Rincian RAB/Alat, & Panel ACC TTD Digital
+    // Detail Dokumen & Alur TTD Digital
     public function show($id)
     {
         $document = DB::table('documents')
@@ -168,13 +195,12 @@ class DocumentController extends Controller
             ->orderBy('document_approvals.step_order', 'asc')
             ->get();
 
-        // Cek giliran ACC berikutnya
-        $nextPending = $approvals->firstWhere('status', 'pending');
+        $nextPending = $approvals->where('status', 'pending')->first();
         $canApprove = $nextPending && $nextPending->approver_role === Auth::user()->role;
 
         return view('documents.show', compact('document', 'items', 'approvals', 'canApprove', 'nextPending'));
     }
-
+    
     // UPDATE: Proses ACC & Tempel Tanda Tangan Digital
     public function approve($id)
     {
